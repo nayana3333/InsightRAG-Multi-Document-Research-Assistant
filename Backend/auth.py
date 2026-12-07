@@ -1,46 +1,47 @@
+"""Password hashing and signed session tokens."""
+
+from __future__ import annotations
+
 import base64
 import hashlib
 import hmac
-import json
-import os
 import secrets
 import time
-from pathlib import Path
 
-from dotenv import load_dotenv
+import jwt
 
+from settings import get_settings
 
-BASE_DIR = Path(__file__).resolve().parent
-PASSWORD_ITERATIONS = 310_000
-TOKEN_TTL_SECONDS = int(os.environ.get("AUTH_TOKEN_TTL_HOURS", "24")) * 3600
+# OWASP's 2023 guidance for PBKDF2-HMAC-SHA256. The count is stored in each hash,
+# so it can be raised later without invalidating existing passwords.
+PASSWORD_ITERATIONS = 600_000
+MIN_SECRET_LENGTH = 32
+ALGORITHM = "HS256"
 
 
 class AuthenticationError(ValueError):
-    pass
+    """The credential or session token is missing, invalid or expired."""
 
 
-def _encode(value: bytes) -> str:
+def _b64(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
-def _decode(value: str) -> bytes:
+def _unb64(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
-def _secret() -> bytes:
-    load_dotenv(BASE_DIR / ".env", override=True)
-    value = os.environ.get("AUTH_SECRET", "")
-    if len(value) < 32:
-        raise RuntimeError("AUTH_SECRET must be configured with at least 32 characters.")
-    return value.encode("utf-8")
+def require_secret() -> str:
+    secret = get_settings().auth_secret
+    if len(secret) < MIN_SECRET_LENGTH:
+        raise RuntimeError(f"AUTH_SECRET must be set to at least {MIN_SECRET_LENGTH} random characters.")
+    return secret
 
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS
-    )
-    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${_encode(salt)}${_encode(digest)}"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PASSWORD_ITERATIONS)
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${_b64(salt)}${_b64(digest)}"
 
 
 def verify_password(password: str, encoded: str) -> bool:
@@ -48,43 +49,32 @@ def verify_password(password: str, encoded: str) -> bool:
         algorithm, iterations, salt, expected = encoded.split("$", 3)
         if algorithm != "pbkdf2_sha256":
             return False
-        actual = hashlib.pbkdf2_hmac(
-            "sha256",
-            password.encode("utf-8"),
-            _decode(salt),
-            int(iterations),
-        )
-        return hmac.compare_digest(actual, _decode(expected))
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode(), _unb64(salt), int(iterations))
+        return hmac.compare_digest(actual, _unb64(expected))
     except (ValueError, TypeError):
         return False
 
 
 def create_access_token(user_id: str, email: str) -> tuple[str, int]:
-    expires_at = int(time.time()) + TOKEN_TTL_SECONDS
-    payload = _encode(
-        json.dumps(
-            {"sub": user_id, "email": email, "exp": expires_at},
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
+    issued_at = int(time.time())
+    expires_at = issued_at + get_settings().auth_token_ttl_seconds
+    token = jwt.encode(
+        {"sub": user_id, "email": email, "iat": issued_at, "exp": expires_at},
+        require_secret(),
+        algorithm=ALGORITHM,
     )
-    signature = _encode(hmac.new(_secret(), payload.encode("ascii"), hashlib.sha256).digest())
-    return f"{payload}.{signature}", expires_at
+    return token, expires_at
 
 
 def verify_access_token(token: str) -> dict:
     try:
-        payload, signature = token.split(".", 1)
-        expected = hmac.new(_secret(), payload.encode("ascii"), hashlib.sha256).digest()
-        if not hmac.compare_digest(expected, _decode(signature)):
-            raise AuthenticationError("Invalid session token.")
-        claims = json.loads(_decode(payload))
-        if int(claims.get("exp", 0)) <= int(time.time()):
-            raise AuthenticationError("Session expired.")
-        if not claims.get("sub"):
-            raise AuthenticationError("Invalid session token.")
-        return claims
-    except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as error:
-        if isinstance(error, AuthenticationError):
-            raise
+        return jwt.decode(
+            token,
+            require_secret(),
+            algorithms=[ALGORITHM],  # pinned, so "alg: none" tokens are rejected
+            options={"require": ["sub", "exp"]},
+        )
+    except jwt.ExpiredSignatureError as error:
+        raise AuthenticationError("Session expired. Please sign in again.") from error
+    except jwt.InvalidTokenError as error:
         raise AuthenticationError("Invalid session token.") from error

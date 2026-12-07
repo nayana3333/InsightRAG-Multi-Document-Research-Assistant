@@ -1,0 +1,19 @@
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["eval_data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B905", "B008"]  # zip() strictness and FastAPI's Depends() defaults are intentional
+
+[tool.ruff.lint.isort]
+known-first-party = ["auth", "cache", "database", "dependencies", "main", "observability", "rag", "routers", "schemas", "security", "services", "settings"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]
