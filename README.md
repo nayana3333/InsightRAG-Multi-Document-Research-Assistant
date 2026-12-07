@@ -2,502 +2,245 @@
 
 # InsightRAG
 
-### Multi-document research with answers you can trace back to the page
+### Ask questions across your PDFs — and trace every answer back to the page
 
 [![CI](https://github.com/nayana3333/InsightRAG-Multi-Document-Research-Assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/nayana3333/InsightRAG-Multi-Document-Research-Assistant/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![React 19](https://img.shields.io/badge/React-19-20232A?logo=react&logoColor=61DAFB)
-![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
-![Qdrant](https://img.shields.io/badge/Qdrant-Vector_DB-DC244C?logo=qdrant&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![Prometheus](https://img.shields.io/badge/Prometheus-Metrics-E6522C?logo=prometheus&logoColor=white)
-
-[Repository](https://github.com/nayana3333/InsightRAG-Multi-Document-Research-Assistant) · [Author](https://github.com/nayana3333) · [Local setup](#local-development) · [Architecture](#system-architecture) · [Live demo screenshots](#product-walkthrough)
+![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
+![Render](https://img.shields.io/badge/Deploy-Render-46E3B7?logo=render&logoColor=white)
 
 </div>
 
-InsightRAG is a multi-tenant Retrieval-Augmented Generation application for researching collections of PDFs. It combines semantic retrieval, lexical matching, rank fusion, optional cross-encoder reranking, streamed generation, and page-level evidence into one workspace.
-
-The project is designed around a practical requirement: a generated answer is only useful when the reader can inspect the evidence behind it.
+InsightRAG is a multi-user Retrieval-Augmented Generation app. Upload several PDFs into a workspace, ask questions in plain language, and get streamed answers whose `[Source N]` citations open the exact passage, file and page they came from. A built-in quality lab measures how well retrieval actually performs.
 
 <p align="center">
-  <img src="docs/images/landing.png" width="100%" alt="InsightRAG landing page showing the evidence-grounded research workflow" />
+  <img src="docs/images/workspace.png" width="100%" alt="Workspace with a streamed, cited answer and the sources panel" />
 </p>
 
-## Table of contents
+## Features
 
-- [What this project demonstrates](#what-this-project-demonstrates)
-- [Recent engineering additions](#recent-engineering-additions)
-- [Product walkthrough](#product-walkthrough)
-- [System architecture](#system-architecture)
-- [Retrieval design](#retrieval-design)
-- [Retrieval evaluation](#retrieval-evaluation)
-- [Security and reliability](#security-and-reliability)
-- [Technology stack](#technology-stack)
-- [Local development](#local-development)
-- [Configuration reference](#configuration-reference)
-- [Docker deployment](#docker-deployment)
-- [API overview](#api-overview)
-- [Testing and quality gates](#testing-and-quality-gates)
-- [Repository structure](#repository-structure)
-- [Deployment notes](#deployment-notes)
-- [Engineering trade-offs](#engineering-trade-offs)
-- [Roadmap](#roadmap)
-- [Contributing and security](#contributing-and-security)
-
-## What this project demonstrates
-
-InsightRAG is more than a PDF upload wrapper around an LLM. The repository includes the retrieval, security, persistence, evaluation, and delivery concerns needed to turn a prototype into a credible application.
-
-| Area | Implementation |
+| Area | What it does |
 |---|---|
-| Document ingestion | PDF signature checks, encrypted/damaged document rejection, safe filenames, page and size limits, duplicate detection |
-| Retrieval | Dense semantic search + BM25-style lexical scoring + weighted Reciprocal Rank Fusion |
-| Reranking | Optional FastEmbed cross-encoder reranking of the fused candidate set |
-| Grounding | Evidence-only system prompt, `[Source N]` citations, original filenames, page numbers, snippets, and relevance |
-| Generation | OpenRouter chat completions with Server-Sent Events, reasoning controls, provider-error handling, and non-stream fallback |
-| Workspaces | Multi-PDF collections, add/remove/reindex flows, search, history, and two-step deletion |
-| Authentication | Salted PBKDF2-SHA256 passwords, signed expiring bearer sessions, and tenant-scoped resource access |
-| Persistence | SQLite in WAL mode for accounts, workspaces, documents, messages, citations, and evaluation runs |
-| Vector storage | Local JSON indexes for simple deployments or Qdrant for persistent vector infrastructure |
-| Evaluation | Retrieval Hit Rate@K/MRR/top relevance, plus optional LLM-as-judge faithfulness and answer-relevancy scoring against a checked-in gold dataset |
-| Operations | Prometheus metrics, JSON structured logs with request-ID correlation, health/readiness probes, latency headers, rate limits, Docker, CI/CD |
-| Performance | Process-wide embedding-model singleton and a TTL/LRU per-workspace RAG-pipeline cache, invalidated on document changes |
-
-## Recent engineering additions
-
-Three upgrades added on top of the original build, each driven by something concrete found while reading the code rather than generic polish:
-
-- **Fixed a real performance bug.** `RAGChatbot` — which loads the embedding model and parses the on-disk vector index — was being reconstructed from scratch on *every single* chat, stream, and evaluation request. Added a process-wide embedding-model singleton (`Backend/charbot.py`) and a per-workspace TTL/LRU cache (`Backend/chatbot_cache.py`) that's invalidated whenever a workspace's documents change. The fix is measurable, not just claimed: cache hit/miss counts are exported as a Prometheus metric.
-- **Added production observability.** Prometheus metrics (`GET /metrics`) for request rate/latency by route, RAG answer latency, retrieval relevance distribution, rate-limit rejections, and the chatbot-cache hit rate; structured JSON logs with request-ID correlation threaded through every log line via a `contextvars`-based filter (`Backend/observability.py`).
-- **Extended retrieval evaluation to generation quality.** The existing retrieval-only harness (Hit-Rate@K/MRR) now has an LLM-as-judge companion (`evaluate_generation` in `Backend/evaluation.py`) scoring faithfulness and answer relevancy, with a zero-dependency synthetic gold dataset (`Backend/eval_data/`) and a runnable report script:
-
-  ```bash
-  python Backend/scripts/run_eval.py --with-generation
-  ```
-
-## Product walkthrough
-
-### Sign in to a private, tenant-isolated workspace
-
-Every account gets its own isolated set of workspaces, documents, and conversations. Sessions are signed, expiring bearer tokens — no third-party auth provider required.
+| **Hybrid retrieval** | Dense vectors (FastEmbed `bge-small`) and BM25 keyword search, fused with weighted Reciprocal Rank Fusion; optional cross-encoder reranking |
+| **Grounded answers** | The model sees only retrieved evidence, must cite `[Source N]`, and says so when the documents don't contain the answer |
+| **Clickable citations** | Each `[Source N]` is a chip that opens the evidence card: file, page, snippet, relevance and which retrievers found it |
+| **Follow-up aware** | Follow-ups ("and what about its cost?") are rewritten into standalone queries using the chat history before retrieval |
+| **Streaming** | Evidence arrives first, then tokens over Server-Sent Events, with a Stop button |
+| **Multi-document workspaces** | Add/remove PDFs at any time; only the changed document is re-indexed. Drag-and-drop anywhere |
+| **Quality lab** | Hit rate@k, MRR and top relevance for questions you define, plus an optional LLM-judged faithfulness / answer-relevancy score |
+| **Accounts** | Register / sign in with signed JWTs and PBKDF2 password hashes; every workspace, document and message is scoped to its owner |
+| **Operations** | Health/readiness probes, Prometheus metrics, JSON logs with request IDs, rate limits, security headers |
+| **Works without a key** | Uploading and retrieval checks run without an LLM key; only answer generation is paused, with a clear in-app notice |
 
 <p align="center">
-  <img src="docs/images/auth.png" width="100%" alt="InsightRAG sign-up screen with hybrid retrieval, page-level traceability, and private workspace messaging" />
+  <img src="docs/images/workspace-upload.png" width="49%" alt="Empty state with drag-and-drop upload" />
+  <img src="docs/images/landing.png" width="49%" alt="Landing page" />
 </p>
 
-### One workspace, multiple documents
+## Architecture
 
-Upload related PDFs into a shared workspace, search previous conversations, ask cross-document questions, and manage the indexed source set without leaving the research view.
-
-<p align="center">
-  <img src="docs/images/workspace.png" width="100%" alt="InsightRAG multi-document workspace with streamed answers and source management" />
-</p>
-
-### Evidence stays attached to the answer
-
-Each response carries a collapsible evidence trail with the original document name, source page, retrieved excerpt, relevance score, and retrieval signals. The application keeps internal storage identifiers out of the user-facing citation layer.
-
-<p align="center">
-  <img src="docs/images/evidence-trail.png" width="100%" alt="InsightRAG page-level evidence trail with document names, pages, snippets, and relevance" />
-</p>
-
-## System architecture
+One FastAPI process serves both the JSON API (under `/api`) and the built React app, so it deploys as a single container.
 
 ```mermaid
 flowchart LR
-    subgraph Client[React client]
-        UI[Research workspace]
-        AUTH_UI[Authentication]
-        EVAL_UI[Retrieval quality lab]
+    Browser["React SPA<br/>(served by FastAPI)"] -->|"REST + SSE · Bearer JWT"| API
+
+    subgraph API["FastAPI · routers → services → rag"]
+        direction TB
+        Auth["Auth<br/>JWT · PBKDF2"]
+        Ingest["PDF validation<br/>chunking"]
+        Pipeline["RAG pipeline<br/>(LangGraph)"]
+        Eval["Evaluation"]
     end
 
-    subgraph API[FastAPI service]
-        AUTH[Session authentication]
-        INGEST[PDF validation and chunking]
-        RETRIEVE[Hybrid retrieval]
-        GENERATE[Grounded generation]
-        EVALUATE[Offline retrieval evaluation]
-    end
-
-    DB[(SQLite WAL)]
-    VECTOR{Vector backend}
-    LOCAL[(Local index)]
-    QDRANT[(Qdrant)]
-    OPENROUTER[OpenRouter]
-
-    UI -->|Bearer-authenticated REST/SSE| API
-    AUTH_UI --> AUTH
-    EVAL_UI --> EVALUATE
-    AUTH --> DB
-    INGEST --> DB
-    INGEST --> VECTOR
-    VECTOR --> LOCAL
-    VECTOR --> QDRANT
-    RETRIEVE --> VECTOR
-    RETRIEVE --> GENERATE
-    RETRIEVE --> EVALUATE
-    GENERATE -->|Retrieved context only| OPENROUTER
-    GENERATE -->|Tokens + citations| UI
+    API --> DB[("SQLite · WAL<br/>users, chats, messages")]
+    Ingest --> Vectors{{"Vector store"}}
+    Vectors --> Local[("Local numpy index")]
+    Vectors --> Qdrant[("Qdrant")]
+    Pipeline --> Vectors
+    Pipeline -->|"retrieved context only"| LLM["OpenRouter"]
 ```
 
-### Request lifecycle
+### How a question is answered
 
-1. The API validates the PDF signature, page count, encryption state, file size, filename, and content hash.
-2. Extracted page text is split into 1,000-character chunks with 200-character overlap. Every chunk retains its document, page, source path, and stable chunk identifier.
-3. Semantic and lexical retrievers independently produce candidate rankings.
-4. Weighted Reciprocal Rank Fusion combines both rankings; lexical results receive a small boost to preserve exact identifiers and terminology.
-5. Up to 12 fused candidates can be reranked by a cross-encoder. The top four chunks become grounded context.
-6. OpenRouter streams the answer as SSE events. Sources are emitted before tokens, and the completed answer plus citations is persisted after a successful stream.
-7. If a provider returns reasoning events without answer text, InsightRAG retries once through a non-streaming completion path instead of saving an empty response.
-
-## Retrieval design
-
-### Dense retrieval
-
-The default semantic backend uses `BAAI/bge-small-en-v1.5` through FastEmbed. Qdrant collections store embedding-model metadata, so an incompatible model change triggers a safe index rebuild instead of mixing vector spaces.
-
-For constrained local environments where the ONNX runtime is unavailable, the application falls back to deterministic hash embeddings. That keeps development and tests operational while preserving the semantic backend for Linux and container deployments.
-
-### Lexical retrieval
-
-The lexical path uses BM25-style term scoring. It complements dense retrieval for:
-
-- model names and technical abbreviations;
-- policy or document identifiers;
-- exact numeric and domain-specific terms;
-- phrases whose lexical form is more important than semantic similarity.
-
-### Rank fusion and reranking
-
-InsightRAG retrieves at least 20 candidates from each path and combines them with weighted RRF:
-
-```text
-fused_score(document) = Σ weight / (60 + rank)
+```mermaid
+flowchart LR
+    Q["Question + history"] --> R["Rewrite into a<br/>standalone query"]
+    R --> D["Dense search"]
+    R --> B["BM25 search"]
+    D --> F["Weighted RRF fusion"]
+    B --> F
+    F --> X["Cross-encoder rerank<br/>(optional)"]
+    X --> P["Grounded prompt<br/>top-k chunks"]
+    P --> G["LLM stream"]
+    G --> C["Answer + [Source N]<br/>saved with citations"]
 ```
 
-Dense results use a weight of `1.0`; lexical results use `1.15`. The best 12 fused chunks are eligible for cross-encoder reranking before the final top-K selection.
+1. **Ingest** – each PDF is validated (signature, size, page count, encryption, duplicate hash), split into 1000-character chunks with 200 overlap on sentence/paragraph boundaries, embedded, and added to the workspace index. Re-indexing is **incremental**: adding or removing a document touches only that document's vectors.
+2. **Retrieve** – dense cosine search and a BM25 inverted index each return candidates; RRF (`k = 60`, lexical weight 1.15 to favour exact identifiers) merges them; an optional cross-encoder reranks the best 12.
+3. **Generate** – a LangGraph workflow (`condense_question → retrieve → build_prompt`) prepares the prompt; the answer is streamed over SSE. The question, answer and citations are saved together in one transaction, only after a successful answer.
 
-### Grounded answer contract
+## Quality evaluation
 
-The generation prompt enforces three rules:
+The **Retrieval quality lab** (sidebar → *Open evaluation lab*) takes any number of test questions with the page(s) that should answer them and reports **hit rate@k**, **MRR** and top relevance, with per-question detail. Ticking *score answers* adds an LLM judge for faithfulness and answer relevancy (spends API credits).
 
-- answer only from retrieved evidence;
-- cite factual claims using `[Source N]`;
-- say the answer is unknown when the evidence does not support it.
-
-The client receives the answer and its evidence separately, allowing citations to remain inspectable without mixing retrieval metadata into the prose.
-
-## Retrieval evaluation
-
-The quality lab evaluates retrieval without calling the LLM, which makes experiments repeatable and inexpensive. A case can specify expected pages and, when multiple PDFs contain similar pagination, expected filenames.
-
-```json
-{
-  "k": 4,
-  "cases": [
-    {
-      "question": "Which model is compared with logistic regression?",
-      "relevantPages": [3, 4],
-      "relevantFiles": ["credit-risk-study.pdf"]
-    }
-  ]
-}
-```
-
-Reported metrics:
-
-| Metric | Meaning |
-|---|---|
-| Hit Rate@K | Fraction of cases where a relevant source appears in the top K |
-| Mean Reciprocal Rank | Rewards the first relevant source appearing near the top |
-| Average top relevance | Mean normalized relevance of the highest-ranked result |
-
-Evaluation runs are tenant-scoped and persisted for later comparison.
-
-### Generation-quality evaluation (optional)
-
-Setting `includeGeneration: true` on an evaluation request additionally generates and LLM-judges an answer for each case, scoring:
-
-| Metric | Meaning |
-|---|---|
-| Faithfulness | Fraction of the answer's claims that are directly supported by the retrieved evidence |
-| Answer relevancy | How directly the answer addresses the question asked |
-
-This spends real LLM tokens (one call to generate, one to judge, per case), so it's opt-in and surfaced in the UI behind a "Score answer quality" checkbox in the retrieval quality lab. A judge response that isn't valid JSON degrades to a zero score with `parseError: true` rather than failing the whole run.
-
-<p align="center">
-  <img src="docs/images/evaluation-lab.png" width="320" alt="InsightRAG retrieval quality lab with the generation-quality scoring checkbox enabled" />
-</p>
-
-For a repeatable, checked-in benchmark outside any single workspace, `Backend/eval_data/` ships a small synthetic PDF (`sample_corpus.pdf`, generated by `Backend/scripts/generate_eval_fixture.py` with no external dependencies) and a gold question set (`gold_eval_set.json`). Run it directly:
+A reproducible benchmark ships with the repo:
 
 ```bash
-python Backend/scripts/run_eval.py                    # retrieval only, no API key needed
-python Backend/scripts/run_eval.py --with-generation   # adds LLM-as-judge scoring
+cd Backend
+python scripts/run_eval.py                    # retrieval only, no API key needed
+python scripts/run_eval.py --with-generation  # adds the LLM judge
 ```
 
-## Security and reliability
+The gold set in `Backend/eval_data/` also runs as a test, so a retrieval-quality regression fails CI.
 
-### Identity and tenant isolation
+## Run it locally
 
-- Passwords use PBKDF2-HMAC-SHA256 with a unique random salt and 310,000 iterations.
-- Sessions are HMAC-SHA256 signed, expire after 24 hours by default, and are revalidated against the user table.
-- Every workspace, document, message, deletion, and evaluation query includes the authenticated owner ID.
-- Cross-tenant resource lookups return `404`, avoiding identifier disclosure.
-
-### Input and API controls
-
-- PDF magic-byte, extension, encryption, corruption, size, and page-count validation.
-- SHA-256 duplicate detection within each workspace.
-- Configurable maximums: 15 MB per PDF, 500 pages per PDF, and 20 documents per workspace.
-- Sliding-window limits for registration, login, upload, and generation routes.
-- Restricted CORS methods and headers; secrets remain server-side.
-- Request IDs, processing-time headers, cached provider checks, and structured JSON request logs correlated by request ID.
-- Prometheus metrics at `GET /metrics`: request rate/latency by route, RAG answer latency, retrieval relevance, rate-limit rejections, and chatbot-cache hit rate.
-- Separate `/health/live` and `/health/ready` probes for orchestration.
-
-### Data sent to the model provider
-
-The OpenRouter API key never reaches the browser. For generation, the backend sends the conversation and retrieved context required to answer the question. Teams handling confidential data should configure an approved provider and retention policy before production use.
-
-## Technology stack
-
-| Layer | Technology |
-|---|---|
-| Frontend | React 19, React Router, Tailwind CSS, Vite |
-| API | FastAPI, Pydantic, Uvicorn |
-| RAG orchestration | LangGraph, LangChain document/message primitives |
-| PDF processing | pypdf |
-| Embeddings and reranking | FastEmbed, BGE small, MiniLM cross-encoder |
-| LLM gateway | OpenRouter |
-| Application database | SQLite with WAL mode and automatic migrations |
-| Vector database | Qdrant or local persisted index |
-| Observability | Prometheus client, structured JSON logging |
-| Testing | pytest/unittest, Playwright |
-| Delivery | Docker Compose, Nginx, GitHub Actions, GHCR, Render Blueprint |
-
-## Local development
-
-### Prerequisites
-
-- Python 3.12+
-- Node.js 22+
-- An OpenRouter API key
-- Docker Desktop only if using Qdrant/Compose
-
-### 1. Clone the repository
+**Prerequisites:** Python 3.12+, Node 22+, and an [OpenRouter](https://openrouter.ai) API key (optional — only answers need it).
 
 ```bash
 git clone https://github.com/nayana3333/InsightRAG-Multi-Document-Research-Assistant.git
 cd InsightRAG-Multi-Document-Research-Assistant
-```
 
-### 2. Create the backend environment
+# Backend
+cd Backend
+python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+cp .env.example .env                                     # then set AUTH_SECRET (32+ chars) and OPENROUTER_API_KEY
+uvicorn main:app --reload                                # API on http://127.0.0.1:8000  (docs: /api/docs)
 
-Windows PowerShell:
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r Backend\requirements.txt
-Copy-Item Backend\.env.example Backend\.env
-```
-
-macOS/Linux:
-
-```bash
-python3 -m venv .venv
-./.venv/bin/python -m pip install -r Backend/requirements.txt
-cp Backend/.env.example Backend/.env
-```
-
-Set at least these values in `Backend/.env`:
-
-```env
-OPENROUTER_API_KEY=replace_with_your_private_key
-OPENROUTER_MODEL=openrouter/free
-AUTH_SECRET=replace_with_at_least_32_random_characters
-VECTOR_BACKEND=local
-```
-
-Generate a strong authentication secret instead of using the example value.
-
-### 3. Install the frontend
-
-```bash
+# Frontend (second terminal)
 cd Frontend
 npm ci
-cd ..
+npm run dev                                              # http://127.0.0.1:5173, proxies /api to :8000
 ```
 
-### 4. Run both services
+Generate a secret with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
 
-Backend:
+**One process instead of two:** `cd Frontend && npm run build && cp -r dist ../Backend/static`, then run only `uvicorn main:app` and open `http://127.0.0.1:8000`.
 
-```powershell
-cd Backend
-..\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
-```
-
-Frontend, in another terminal:
+### Docker
 
 ```bash
-cd Frontend
-npm run dev -- --host 127.0.0.1 --port 5173
+cp Backend/.env.example Backend/.env     # set AUTH_SECRET and OPENROUTER_API_KEY
+docker compose up --build                # app + Qdrant → http://127.0.0.1:8000
 ```
 
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173). Interactive API documentation is available at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs), and live Prometheus metrics at [http://127.0.0.1:8000/metrics](http://127.0.0.1:8000/metrics).
+or just the app, with local vector storage:
 
-After registering and uploading a PDF, the workspace looks like this:
+```bash
+docker build -t insightrag .
+docker run -p 8000:8000 -v insightrag-data:/var/data \
+  -e AUTH_SECRET=<32+ random chars> -e OPENROUTER_API_KEY=<key> insightrag
+```
 
-<p align="center">
-  <img src="docs/images/workspace-upload.png" width="100%" alt="InsightRAG workspace immediately after a PDF has been uploaded and indexed" />
-</p>
+## Deploy to Render
 
-## Configuration reference
+The repo includes a [Blueprint](render.yaml): one Docker web service and a persistent disk.
+
+1. Push the repo to GitHub.
+2. In Render: **New → Blueprint**, pick the repository.
+3. Enter `OPENROUTER_API_KEY` when prompted. `AUTH_SECRET` is generated for you.
+4. Apply. The first build takes a few minutes (the embedding model is baked into the image). When the deploy is live, verify it:
+
+```bash
+python Backend/scripts/smoke_test.py --base-url https://<your-service>.onrender.com
+```
+
+Notes:
+
+- **Why a paid instance?** SQLite, uploads and indexes live on the persistent disk (`/var/data`). Free instances have no disk and lose all data when they spin down, so accounts and PDFs would disappear. For a throw-away demo you can delete the `disk:` block and set `plan: free`.
+- **Memory:** the default 512 MB instance runs with the reranker off and a 150-page PDF limit (`RERANKER_ENABLED`, `MAX_PDF_PAGES`). On a 2 GB plan set `RERANKER_ENABLED=true`.
+- The container drops root privileges after fixing disk ownership, and honours Render's `$PORT` and proxy headers.
+
+## Configuration
+
+Everything is read from environment variables (see [`Backend/.env.example`](Backend/.env.example)).
 
 | Variable | Default | Purpose |
-|---|---:|---|
-| `OPENROUTER_API_KEY` | required | Server-side provider credential |
-| `OPENROUTER_MODEL` | `openrouter/free` | OpenRouter model or router ID |
-| `AUTH_SECRET` | required | Signs bearer sessions; use 32+ random characters |
-| `AUTH_TOKEN_TTL_HOURS` | `24` | Session lifetime |
-| `VECTOR_BACKEND` | `local` | `local` or `qdrant` |
-| `QDRANT_URL` | `http://127.0.0.1:6333` | Qdrant REST endpoint |
-| `QDRANT_API_KEY` | empty | Required for authenticated Qdrant deployments |
-| `EMBEDDING_BACKEND` | `semantic` | `semantic` or deterministic `hash` fallback |
-| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | FastEmbed model |
-| `RERANKER_MODEL` | `Xenova/ms-marco-MiniLM-L-6-v2` | Optional cross-encoder |
-| `RAGFLOW_DB_PATH` | `Backend/ragflow.db` | SQLite database location |
-| `CORS_ORIGINS` | local Vite origins | Comma-separated allowed frontend origins |
-| `MAX_FILE_SIZE_MB` | `15` | Per-file upload limit |
-| `MAX_PDF_PAGES` | `500` | Per-file page limit |
-| `MAX_WORKSPACE_DOCUMENTS` | `20` | Documents per workspace |
-| `RATE_LIMIT_ENABLED` | `true` | Enables in-process sliding-window limits |
-| `CHATBOT_CACHE_TTL_SECONDS` | `900` | How long a workspace's cached RAG pipeline stays warm |
-| `CHATBOT_CACHE_SIZE` | `25` | Max cached workspaces before LRU eviction |
-| `LOG_FORMAT` | `json` | `json` for structured logs or `text` for the legacy human-readable format |
-| `VITE_API_URL` | `/api` | Frontend API base URL |
+|---|---|---|
+| `AUTH_SECRET` | – (**required**) | Signs sessions; the app refuses to start if it is missing or under 32 characters |
+| `OPENROUTER_API_KEY` | – | Needed for answers only |
+| `OPENROUTER_MODEL` | `openrouter/free` | Chat model |
+| `DATA_DIR` | `Backend/` | Where the database, uploads and indexes live |
+| `VECTOR_BACKEND` | `local` | `local` (numpy) or `qdrant` (+ `QDRANT_URL`, `QDRANT_API_KEY`) |
+| `EMBEDDING_BACKEND` | `semantic` | `semantic` (FastEmbed) or `hash` (offline fallback used by tests) |
+| `RERANKER_ENABLED` | `true` | Cross-encoder reranking (needs ~150 MB extra RAM) |
+| `QUERY_REWRITE_ENABLED` | `true` | Rewrite follow-ups into standalone queries |
+| `MAX_FILE_SIZE_MB` / `MAX_PDF_PAGES` / `MAX_WORKSPACE_DOCUMENTS` | `15` / `300` / `20` | Upload limits |
+| `RATE_LIMIT_ENABLED` | `true` | Sliding-window limits on auth, upload and generation |
+| `CORS_ORIGINS` | Vite dev origins | Only needed if the UI is hosted on a different origin |
 
-## Docker deployment
+## API
 
-Copy and configure the environment file first, then run:
+All routes except `/health*` live under `/api` and need `Authorization: Bearer <token>` (except register/login/configuration). Interactive docs: `/api/docs`.
+
+| Method & path | Purpose |
+|---|---|
+| `POST /auth/register` · `POST /auth/login` · `GET /auth/me` | Accounts and sessions |
+| `GET /configuration` | Is the LLM provider usable? |
+| `GET /chats` · `POST /chats` · `DELETE /chats/{id}` | Workspaces (creating one uploads its first PDF) |
+| `GET/POST /chats/{id}/documents` · `DELETE …/{doc_id}` | List, add and remove PDFs |
+| `GET /chats/{id}/messages` | Conversation history with citations |
+| `POST /chats/{id}/messages` · `POST …/messages/stream` | Ask a question (JSON or SSE) |
+| `POST /chats/{id}/evaluations` · `GET /evaluations` | Run and list quality evaluations |
+| `GET /health` · `/health/live` · `/health/ready` · `/metrics` | Probes and Prometheus metrics (no prefix) |
+
+The stream emits `sources`, then `token` events, then `done` (or `error`).
+
+## Testing
 
 ```bash
-docker compose up --build
+cd Backend  && pytest -q && ruff check . && ruff format --check .
+cd Frontend && npm run lint && npm run build && npm run test:e2e
 ```
 
-Services:
+- **100+ backend tests** cover auth, tenant isolation, chunking, hybrid retrieval, rank fusion, the Qdrant store (against a mocked HTTP transport), the LLM client's failure modes, the pipeline, evaluation, the database, the API end to end, and SPA serving.
+- A **fake OpenRouter server** (`python -m tests.fake_openrouter`) lets the whole app run and be demoed offline.
+- **Playwright** tests drive the real UI (sign-up, multi-file upload, streaming, citation chips, evaluation lab, mobile layout) against a mocked API.
+- CI runs lint, tests, the production build and a container smoke test on every push.
 
-| Service | Local address | Role |
-|---|---|---|
-| Frontend | `http://localhost:8080` | Nginx-served React application and `/api` proxy |
-| Backend | `http://127.0.0.1:8000` | FastAPI service |
-| Qdrant | `http://127.0.0.1:6333` | Vector database and local dashboard |
-
-Compose persists uploads, application data, vectors, model cache, and Qdrant storage in named volumes. Published ports bind to loopback by default.
-
-## API overview
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| `POST` | `/auth/register` | Create an account and issue a session |
-| `POST` | `/auth/login` | Authenticate an existing account |
-| `GET` | `/auth/me` | Validate the current session |
-| `GET` | `/health`, `/health/live`, `/health/ready` | Service and dependency health |
-| `GET` | `/metrics` | Prometheus metrics exposition |
-| `GET` | `/configuration` | Provider and model readiness |
-| `POST` | `/chats` | Create a workspace from the first PDF |
-| `GET` | `/chats` | List tenant-scoped workspaces |
-| `GET`, `POST` | `/chats/{chatId}/documents` | List or add documents |
-| `DELETE` | `/chats/{chatId}/documents/{documentId}` | Remove a document and rebuild the index |
-| `GET` | `/chats/{chatId}/messages` | Load conversation and citation history |
-| `POST` | `/chats/{chatId}/messages/stream` | Stream a grounded answer over SSE |
-| `DELETE` | `/chats/{chatId}` | Delete a workspace, files, and vector index |
-| `POST` | `/chats/{chatId}/evaluations` | Run a retrieval (and optional generation-quality) benchmark |
-| `GET` | `/evaluations` | List saved evaluation runs |
-
-## Testing and quality gates
-
-The repository currently contains 30 backend tests (including FastAPI `TestClient` HTTP-level tests for `/metrics` and structured logging) and one full browser workflow covering registration, multi-document ingestion, streaming, citations, removal, and responsive workspace behavior.
-
-```powershell
-# Backend
-.\.venv\Scripts\python.exe -m pytest Backend\tests -q
-
-# Frontend
-cd Frontend
-npm run lint
-npm run build
-npm run test:e2e
-
-# Containers
-cd ..
-docker compose config --quiet
-docker compose build
-```
-
-GitHub Actions runs backend tests, frontend lint/build/E2E checks, and container validation on pushes and pull requests. Version tags publish `insight-rag-api` and `insight-rag-web` images to GitHub Container Registry.
-
-## Repository structure
+## Project layout
 
 ```text
-InsightRAG-Multi-Document-Research-Assistant/
-├── Backend/
-│   ├── main.py                 # API routes, validation, streaming, health
-│   ├── charbot.py              # ingestion, retrieval, reranking, generation
-│   ├── database.py             # SQLite schema, migrations, tenant queries
-│   ├── auth.py                 # password hashing and signed sessions
-│   ├── evaluation.py           # retrieval (Hit Rate@K/MRR) + LLM-judged generation quality
-│   ├── observability.py        # Prometheus metrics, structured JSON logging
-│   ├── chatbot_cache.py        # TTL/LRU cache for per-workspace RAG pipelines
-│   ├── security.py             # sliding-window rate limiter
-│   ├── eval_data/              # synthetic gold PDF + question set for run_eval.py
-│   ├── tests/                  # backend regression tests
-│   └── scripts/                # end-to-end API smoke tooling + offline eval harness
-├── Frontend/
-│   ├── src/                    # React application
-│   ├── e2e/                    # Playwright workflow
-│   ├── nginx.conf              # SPA hosting, API proxy, security headers
-│   └── Dockerfile
-├── docs/images/                # authentic application screenshots
-├── .github/workflows/          # CI and container publishing
-├── docker-compose.yml
-├── render.yaml
-└── README.md
+Backend/
+  main.py             app factory, middleware, SPA serving
+  settings.py         every environment variable, in one place
+  routers/            HTTP layer: auth, chats, system (health, metrics, config)
+  services/           PDF validation, workspace lifecycle and per-workspace locking
+  rag/                chunking, embeddings, vector stores, BM25, hybrid retrieval,
+                      LangGraph pipeline, LLM client, evaluation
+  auth.py security.py cache.py observability.py database.py schemas.py
+  scripts/            run_eval, smoke_test, download_models
+  eval_data/          gold question set + sample corpus
+  tests/
+Frontend/
+  src/pages/          Landing, Auth, Workspace
+  src/components/     ChatWindow, MessageBubble, SideLeft, SideRight, EvaluationLab
+  src/lib/            SSE reader, uploads, hooks, safe answer renderer
+  e2e/                Playwright tests
+Dockerfile            multi-stage: build the UI, then the API image
+render.yaml           Render Blueprint
+docker-compose.yml    app + Qdrant
 ```
 
-## Deployment notes
+## Design decisions
 
-`render.yaml` provides a starting Blueprint for a Render deployment. The frontend is deployed as a static Vite site and the API as a Docker service with a persistent disk.
+- **Hybrid over dense-only.** Dense vectors miss exact identifiers and rare terms; BM25 misses paraphrases. Fusing ranks (not raw scores) avoids calibrating two incomparable scales.
+- **Incremental indexing.** Vectors are stored per document, so add/remove only touches that document, and a `sync()` step repairs the index if it drifts from the database. A content hash rejects duplicate uploads.
+- **Stateless LangGraph.** Retrieval and prompt-building are a small graph; generation stays outside it so streaming and the blocking path share one code path.
+- **SQLite + local vectors by default.** Zero infrastructure for a single instance; the vector store is an interface, and Qdrant is a config change away.
+- **One deployable.** Serving the SPA from the API removes CORS and a second service, at the cost of coupling their release cycle — a fair trade at this size.
+- **Answers are rendered, not injected.** Model output is turned into React nodes (never raw HTML), so a malicious document cannot inject markup.
 
-Before deploying:
+## Limitations and roadmap
 
-1. rotate any key that has been shared outside your secret manager;
-2. set `OPENROUTER_API_KEY` and a generated `AUTH_SECRET` as secrets;
-3. set `CORS_ORIGINS` to the exact deployed frontend origin;
-4. set `VITE_API_URL` to the deployed API URL;
-5. use Qdrant Cloud or another persistent Qdrant deployment for horizontally scaled workloads.
-
-The local vector backend is appropriate for a single-instance demonstration. A production rollout should also move rate-limit state to Redis and application data to a managed relational database.
-
-## Engineering trade-offs
-
-- **SQLite instead of PostgreSQL:** keeps local setup and portfolio evaluation simple while preserving a clear migration path through the database boundary.
-- **Synchronous PDF indexing:** reduces operational dependencies for a demonstration; large production workloads should move ingestion to a durable job queue.
-- **Local or Qdrant vectors:** supports a zero-infrastructure mode without hiding the scalable deployment path.
-- **OpenRouter gateway:** makes model selection configurable and keeps provider credentials out of the browser.
-- **Explicit retrieval evaluation:** measures the component that determines grounding quality without conflating it with LLM style.
-
-## Roadmap
-
-- OCR for scanned and image-only PDFs
-- background ingestion jobs with progress events
-- Redis-backed distributed rate limiting
-- PostgreSQL for multi-instance application persistence
-- reranking and chunking experiments tracked across evaluation datasets
-- shareable read-only research reports with citation deep links
+- Scanned (image-only) PDFs need OCR, which isn't included.
+- A single instance with SQLite; scaling out needs a shared database and distributed rate limiting.
+- Next: OCR, DOCX/Markdown ingestion, per-user quotas, and conversation export.
 
 ## Contributing and security
 
-Development and pull-request expectations are documented in [CONTRIBUTING.md](CONTRIBUTING.md). Please report vulnerabilities through the private process described in [SECURITY.md](SECURITY.md), not through a public issue.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
