@@ -1,13 +1,16 @@
-# Render Blueprint: one Docker web service (FastAPI + the built React app) with a persistent disk.
+# Render Blueprint: one Docker web service (FastAPI + the built React app) on the free plan.
 # Deploy: Render dashboard → New → Blueprint → select this repo → enter OPENROUTER_API_KEY when prompted.
+#
+# Free instances have an ephemeral filesystem: accounts, PDFs and chats reset whenever the service
+# spins down (after 15 idle minutes) or redeploys. To keep data, switch to a paid plan and add the
+# disk block shown at the bottom of this file.
 services:
   - type: web
     name: insightrag
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    # No `plan` set → Render's default 512 MB paid instance, which is what a persistent disk needs.
-    # (Free instances have no disk: accounts and PDFs would vanish at every spin-down.)
+    plan: free
     healthCheckPath: /health/live
     autoDeployTrigger: commit
     envVars:
@@ -18,7 +21,7 @@ services:
       - key: OPENROUTER_MODEL
         value: openrouter/free
       - key: DATA_DIR
-        value: /var/data # the disk below: SQLite database, uploads and vector indexes
+        value: /var/data # SQLite database, uploads and vector indexes
       - key: VECTOR_BACKEND
         value: local
       - key: EMBEDDING_BACKEND
@@ -28,12 +31,14 @@ services:
       - key: WARMUP_MODELS
         value: "true"
       - key: MAX_PDF_PAGES
-        value: "150" # keeps indexing memory inside 512 MB
+        value: "60" # free instances have a fraction of a CPU: keep indexing quick
       - key: MAX_FILE_SIZE_MB
-        value: "10"
+        value: "8"
       - key: LOG_FORMAT
         value: json
-    disk:
-      name: insightrag-data
-      mountPath: /var/data
-      sizeGB: 1
+
+    # --- Keep data across restarts: set `plan: 0.5c-512mb` above and add: ---
+    # disk:
+    #   name: insightrag-data
+    #   mountPath: /var/data
+    #   sizeGB: 1

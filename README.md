@@ -138,7 +138,7 @@ docker run -p 8000:8000 -v insightrag-data:/var/data \
 
 ## Deploy to Render
 
-The repo includes a [Blueprint](render.yaml): one Docker web service and a persistent disk.
+The repo includes a [Blueprint](render.yaml): one Docker web service (free plan by default).
 
 1. Push the repo to GitHub.
 2. In Render: **New → Blueprint**, pick the repository.
@@ -151,9 +151,9 @@ python Backend/scripts/smoke_test.py --base-url https://<your-service>.onrender.
 
 Notes:
 
-- **Why a paid instance?** SQLite, uploads and indexes live on the persistent disk (`/var/data`). Free instances have no disk and lose all data when they spin down, so accounts and PDFs would disappear. For a throw-away demo you can delete the `disk:` block and set `plan: free`.
-- **Memory:** the default 512 MB instance runs with the reranker off and a 150-page PDF limit (`RERANKER_ENABLED`, `MAX_PDF_PAGES`). On a 2 GB plan set `RERANKER_ENABLED=true`.
-- The container drops root privileges after fixing disk ownership, and honours Render's `$PORT` and proxy headers.
+- **Free plan = demo storage.** The blueprint uses Render's free plan, whose filesystem is ephemeral: accounts, PDFs and chats reset when the service spins down (after 15 idle minutes) or redeploys, and the first request after a spin-down takes about a minute. To keep data, switch to a paid plan and add the persistent disk shown (commented) at the bottom of `render.yaml`; `DATA_DIR=/var/data` then lives on the disk.
+- **Memory and CPU:** a 512 MB instance runs with the reranker off and tighter upload limits (`RERANKER_ENABLED=false`, `MAX_PDF_PAGES=60`, `MAX_FILE_SIZE_MB=8`). On a 2 GB plan raise them and set `RERANKER_ENABLED=true`.
+- The container drops root privileges after fixing data-directory ownership, and honours Render's `$PORT` and proxy headers.
 
 ## Configuration
 
