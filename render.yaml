@@ -1,37 +1,39 @@
+# Render Blueprint: one Docker web service (FastAPI + the built React app) with a persistent disk.
+# Deploy: Render dashboard → New → Blueprint → select this repo → enter OPENROUTER_API_KEY when prompted.
 services:
   - type: web
-    name: insight-rag-api
+    name: insightrag
     runtime: docker
-    rootDir: Backend
-    healthCheckPath: /health
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # No `plan` set → Render's default 512 MB paid instance, which is what a persistent disk needs.
+    # (Free instances have no disk: accounts and PDFs would vanish at every spin-down.)
+    healthCheckPath: /health/live
+    autoDeployTrigger: commit
     envVars:
+      - key: AUTH_SECRET
+        generateValue: true # random 256-bit value, created once and kept across deploys
       - key: OPENROUTER_API_KEY
-        sync: false
+        sync: false # asked for in the dashboard; never stored in git
       - key: OPENROUTER_MODEL
         value: openrouter/free
-      - key: AUTH_SECRET
-        generateValue: true
-      - key: CORS_ORIGINS
-        sync: false
-      - key: RAGFLOW_DB_PATH
-        value: /var/data/ragflow.db
+      - key: DATA_DIR
+        value: /var/data # the disk below: SQLite database, uploads and vector indexes
       - key: VECTOR_BACKEND
         value: local
+      - key: EMBEDDING_BACKEND
+        value: semantic
+      - key: RERANKER_ENABLED
+        value: "false" # the cross-encoder needs more than 512 MB; set true on a 2 GB plan
+      - key: WARMUP_MODELS
+        value: "true"
+      - key: MAX_PDF_PAGES
+        value: "150" # keeps indexing memory inside 512 MB
+      - key: MAX_FILE_SIZE_MB
+        value: "10"
+      - key: LOG_FORMAT
+        value: json
     disk:
-      name: insight-rag-data
+      name: insightrag-data
       mountPath: /var/data
       sizeGB: 1
-
-  - type: web
-    name: insight-rag-web
-    runtime: static
-    rootDir: Frontend
-    buildCommand: npm ci && npm run build
-    staticPublishPath: ./dist
-    envVars:
-      - key: VITE_API_URL
-        value: https://insight-rag-api.onrender.com
-    routes:
-      - type: rewrite
-        source: /*
-        destination: /index.html

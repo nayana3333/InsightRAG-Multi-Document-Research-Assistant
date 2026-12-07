@@ -3,7 +3,7 @@
 *.env
 !.env.example
 
-# Python environments and caches
+# Python
 .venv/
 venv/
 __pycache__/
@@ -13,31 +13,27 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Node and frontend build artifacts
-Frontend/node_modules/
+# Node / frontend build output
+node_modules/
 Frontend/dist/
 Frontend/playwright-report/
 Frontend/test-results/
 
-# Local application data
+# Built UI copied next to the API for local serving
+Backend/static/
+
+# Local application data (database, uploads, vector indexes)
 Backend/uploads/
 Backend/vector_stores/
-Backend/chats.json
 Backend/*.db
 Backend/*.db-shm
 Backend/*.db-wal
-Backend/tests/tmp*/
+Backend/insightrag-data/
 evaluation-results.json
 
-# Local tooling, temporary files, and logs
-.tmp/
-.agents/
-.codex/
-.claude/
+# Logs, temp files, editors, OS
 *.log
-test.html
-
-# Editors and operating systems
+.tmp/
 .vscode/
 .idea/
 .DS_Store

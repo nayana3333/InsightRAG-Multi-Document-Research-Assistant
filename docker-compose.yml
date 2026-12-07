@@ -1,30 +1,24 @@
+# Local production-like stack: the app (API + built UI on :8000) with Qdrant as the vector store.
+#   cp Backend/.env.example Backend/.env   # then set AUTH_SECRET and OPENROUTER_API_KEY
+#   docker compose up --build
 services:
-  backend:
+  app:
+    build: .
     restart: unless-stopped
-    build: ./Backend
     env_file:
       - ./Backend/.env
     environment:
-      CORS_ORIGINS: http://localhost:8080
-      RAGFLOW_DB_PATH: /app/data/ragflow.db
+      DATA_DIR: /var/data
       VECTOR_BACKEND: qdrant
       QDRANT_URL: http://qdrant:6333
       EMBEDDING_BACKEND: semantic
-      FASTEMBED_CACHE_PATH: /app/model_cache
     volumes:
-      - ragflow_uploads:/app/uploads
-      - ragflow_vectors:/app/vector_stores
-      - ragflow_data:/app/data
-      - ragflow_models:/app/model_cache
+      - app_data:/var/data
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
-      - qdrant
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
+      qdrant:
+        condition: service_started
 
   qdrant:
     image: qdrant/qdrant:v1.18.2
@@ -34,18 +28,6 @@ services:
     volumes:
       - qdrant_data:/qdrant/storage
 
-  frontend:
-    restart: unless-stopped
-    build: ./Frontend
-    depends_on:
-      backend:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:8080:80"
-
 volumes:
-  ragflow_uploads:
-  ragflow_vectors:
-  ragflow_data:
+  app_data:
   qdrant_data:
-  ragflow_models:
