@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import BrandMark from "../components/BrandMark";
 import useAuth from "../useAuth";
 
@@ -35,7 +36,7 @@ export default function AuthPage() {
       <section className="relative hidden overflow-hidden border-r border-white/[0.07] px-12 py-10 lg:flex lg:flex-col xl:px-20 xl:py-14">
         <div className="auth-orbit auth-orbit-one" />
         <div className="auth-orbit auth-orbit-two" />
-        <BrandMark />
+        <Link to="/" className="w-fit" aria-label="InsightRAG home"><BrandMark /></Link>
         <div className="relative my-auto max-w-xl py-16">
           <p className="mb-5 text-xs font-semibold uppercase tracking-[0.24em] text-blue-300/80">Research without the black box</p>
           <h1 className="max-w-lg text-5xl font-semibold leading-[1.05] tracking-[-0.045em] text-[#f4f7f5] xl:text-6xl">
@@ -58,7 +59,7 @@ export default function AuthPage() {
 
       <main className="grid min-h-[100dvh] place-items-center px-5 py-10 sm:px-10">
         <div className="w-full max-w-md">
-          <div className="mb-10 text-xl font-semibold tracking-[-0.03em] text-white lg:hidden">InsightRAG</div>
+          <Link to="/" className="mb-10 block text-xl font-semibold tracking-[-0.03em] text-white lg:hidden">InsightRAG</Link>
           <div className="mb-8">
             <h1 className="text-3xl font-semibold tracking-[-0.035em] text-[#f4f7f5]">
               {mode === "register" ? "Start connecting the dots." : "Pick up where you left off."}
@@ -71,14 +72,14 @@ export default function AuthPage() {
           <form onSubmit={submit} className="space-y-5">
             {mode === "register" && (
               <label className="block text-xs font-medium uppercase tracking-[0.12em] text-gray-500">Name
-                <input required minLength={2} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className="insight-input" placeholder="How should we address you?" />
+                <input required minLength={2} maxLength={80} autoComplete="name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className="insight-input" placeholder="How should we address you?" />
               </label>
             )}
             <label className="block text-xs font-medium uppercase tracking-[0.12em] text-gray-500">Email
-              <input required type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} className="insight-input" placeholder="you@example.com" />
+              <input required type="email" autoComplete="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} className="insight-input" placeholder="you@example.com" />
             </label>
             <label className="block text-xs font-medium uppercase tracking-[0.12em] text-gray-500">Password
-              <input required type="password" minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} className="insight-input" placeholder="At least 8 characters" />
+              <input required type="password" minLength={8} maxLength={128} autoComplete={mode === "register" ? "new-password" : "current-password"} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} className="insight-input" placeholder="At least 8 characters" />
             </label>
 
             {error && <div role="alert" className="rounded-xl border border-red-400/20 bg-red-950/30 p-3 text-sm text-red-200">{error}</div>}
