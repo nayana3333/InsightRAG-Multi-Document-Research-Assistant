@@ -1,231 +1,311 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../auth-client";
-import useAuth from "../useAuth";
-import BrandMark from "./BrandMark";
+import { errorMessage, readJson } from "../api";
+import { readEvents } from "../lib/sse";
+import MessageBubble from "./MessageBubble";
 
-export default function ChatWindow({ chatId, onMessageComplete, onOpenLibrary, onOpenDocuments }) {
-  const { user, logout } = useAuth();
+const STARTERS = [
+  "Give me a short summary of these documents.",
+  "What are the key findings or conclusions?",
+  "List any dates, numbers or deadlines mentioned.",
+  "Where do these documents agree or disagree?",
+];
+
+export default function ChatWindow({ chatId, title, documentCount, config, upload, onFiles, onAnswered, onMissing, onOpenLibrary, onOpenSources }) {
   const [input, setInput] = useState("");
-  const [isThinking, setIsThinking] = useState(false);
   const [messages, setMessages] = useState([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [thinking, setThinking] = useState(false);
   const [error, setError] = useState("");
-  const [responseMeta, setResponseMeta] = useState(null);
-  const messagesEndRef = useRef(null);
-  const streamControllerRef = useRef(null);
+  const [lastQuestion, setLastQuestion] = useState("");
+  const endRef = useRef(null);
+  const textareaRef = useRef(null);
+  const streamRef = useRef(null);
+  const onMissingRef = useRef(onMissing);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isThinking]);
+    onMissingRef.current = onMissing;
+  });
 
+  const aiReady = config.status === "ready";
+  const aiOff = config.status === "missing";
+
+  // Load history whenever the workspace changes; cancel any answer still streaming for the old one.
   useEffect(() => {
-    streamControllerRef.current?.abort();
+    streamRef.current?.abort();
     setError("");
-    setResponseMeta(null);
+    setLastQuestion("");
+    setThinking(false);
+    setMessages([]);
     if (!chatId) {
-      setMessages([]);
-      return;
+      setLoadingMessages(false);
+      return undefined;
     }
-
     const controller = new AbortController();
+    setLoadingMessages(true);
     apiFetch(`/chats/${chatId}/messages`, { signal: controller.signal })
-      .then(async (response) => {
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.detail || "Could not load this chat.");
-        return result;
+      .then((response) => readJson(response, "Could not load this conversation."))
+      .then((data) => {
+        setMessages(data.messages || []);
+        setLoadingMessages(false);
       })
-      .then((data) => setMessages(data.messages || []))
       .catch((requestError) => {
-        if (requestError.name !== "AbortError") setError(requestError.message);
+        if (requestError.name === "AbortError") return;
+        if (requestError.status === 404) {
+          onMissingRef.current?.(); // deleted or someone else's workspace: fall back to the empty state
+          return;
+        }
+        setError(requestError.message);
+        setLoadingMessages(false);
       });
     return () => controller.abort();
   }, [chatId]);
 
-  useEffect(() => () => streamControllerRef.current?.abort(), []);
+  useEffect(() => () => streamRef.current?.abort(), []);
 
-  const handleSend = async (event) => {
-    event.preventDefault();
-    const question = input.trim();
-    if (!question || !chatId || isThinking) return;
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [messages, thinking]);
 
-    const optimisticId = `optimistic-${Date.now()}`;
-    const assistantId = `stream-${Date.now()}`;
-    setMessages((current) => [
-      ...current,
-      { id: optimisticId, type: "human", text: question, sources: [] },
-      { id: assistantId, type: "ai", text: "", sources: [] },
-    ]);
-    setInput("");
-    setError("");
-    setIsThinking(true);
-    const streamController = new AbortController();
-    streamControllerRef.current = streamController;
+  // Auto-grow the composer up to ~6 lines.
+  useEffect(() => {
+    const element = textareaRef.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, 160)}px`;
+  }, [input]);
 
-    try {
-      const response = await apiFetch(`/chats/${chatId}/messages/stream`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question }),
-        signal: streamController.signal,
-      });
-      if (!response.ok) {
-        const result = await response.json().catch(() => ({}));
-        throw new Error(result.detail || "The AI request failed.");
-      }
-      if (!response.body) throw new Error("Streaming is unavailable in this browser.");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const { value, done } = await reader.read();
-        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-        const events = buffer.split("\n\n");
-        buffer = events.pop() || "";
-        for (const block of events) {
-          const line = block.split("\n").find((item) => item.startsWith("data: "));
-          if (!line) continue;
-          const eventData = JSON.parse(line.slice(6));
-          if (eventData.type === "token") {
-            setMessages((current) =>
-              current.map((message) =>
-                message.id === assistantId
-                  ? { ...message, text: message.text + eventData.token }
-                  : message
-              )
-            );
-          } else if (eventData.type === "sources") {
-            setMessages((current) =>
-              current.map((message) =>
-                message.id === assistantId
-                  ? { ...message, sources: eventData.sources || [] }
-                  : message
-              )
-            );
-          } else if (eventData.type === "done") {
-            setResponseMeta({ latencyMs: eventData.latencyMs, model: eventData.model });
-          } else if (eventData.type === "error") {
-            throw new Error(eventData.message || "Streaming failed.");
-          }
+  const send = useCallback(
+    async (text) => {
+      const question = text.trim();
+      if (!question || !chatId || thinking || !aiReady) return;
+
+      const stamp = Date.now();
+      const userId = `local-user-${stamp}`;
+      const answerId = `local-ai-${stamp}`;
+      setMessages((current) => [
+        ...current,
+        { id: userId, type: "human", text: question, sources: [] },
+        { id: answerId, type: "ai", text: "", sources: [] },
+      ]);
+      setInput("");
+      setError("");
+      setLastQuestion(question);
+      setThinking(true);
+      const controller = new AbortController();
+      streamRef.current = controller;
+
+      const patchAnswer = (patch) =>
+        setMessages((current) => current.map((message) => (message.id === answerId ? { ...message, ...patch(message) } : message)));
+
+      try {
+        const response = await apiFetch(`/chats/${chatId}/messages/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question }),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}));
+          throw new Error(errorMessage(body, "The AI request failed."));
         }
-        if (done) break;
+        if (!response.body) throw new Error("Streaming isn't supported in this browser.");
+        for await (const event of readEvents(response)) {
+          if (event.type === "sources") patchAnswer(() => ({ sources: event.sources || [] }));
+          else if (event.type === "token") patchAnswer((message) => ({ text: message.text + event.token }));
+          else if (event.type === "done") patchAnswer(() => ({ meta: { latencyMs: event.latencyMs, model: event.model } }));
+          else if (event.type === "error") throw new Error(event.message || "Streaming failed.");
+        }
+        setLastQuestion("");
+        onAnswered?.();
+      } catch (requestError) {
+        // Drop the unsaved pair so the screen matches what the server stored.
+        setMessages((current) => current.filter((message) => message.id !== userId && message.id !== answerId));
+        if (requestError.name === "AbortError") {
+          setLastQuestion("");
+          setError("Generation stopped.");
+        } else {
+          setError(requestError.message);
+        }
+      } finally {
+        if (streamRef.current === controller) streamRef.current = null;
+        setThinking(false);
       }
-      onMessageComplete?.();
-    } catch (requestError) {
-      setMessages((current) =>
-        current.filter((message) => message.id !== optimisticId && message.id !== assistantId)
-      );
-      setError(requestError.name === "AbortError" ? "Generation stopped." : requestError.message);
-    } finally {
-      streamControllerRef.current = null;
-      setIsThinking(false);
+    },
+    [aiReady, chatId, onAnswered, thinking],
+  );
+
+  const onKeyDown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      send(input);
     }
   };
 
-  const stopGeneration = () => streamControllerRef.current?.abort();
+  const composerDisabled = !chatId || thinking || !aiReady;
+  const placeholder = !chatId
+    ? "Add a PDF to start asking questions"
+    : aiOff
+      ? "AI answers are off — see the notice above"
+      : aiReady
+        ? "Ask about your documents…"
+        : "Connecting to the server…";
 
   return (
-    <div className="h-full min-h-0 flex flex-col bg-[#0a0d12]">
-      <header className="border-b border-white/[0.07] bg-[#0a0d12]/90 p-3 backdrop-blur-xl sm:p-4">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex min-w-0 items-center gap-2">
-            <button type="button" onClick={onOpenLibrary} className="rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-300 lg:hidden" aria-label="Open knowledge base">Library</button>
-            <BrandMark compact heading showIcon={false} />
-          </div>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={onOpenDocuments} className="rounded-lg border border-gray-700 bg-white/[0.03] px-3 py-2 text-xs text-gray-300 hover:bg-white/[0.06] xl:hidden" aria-label="Open sources">Sources</button>
-            <span className="hidden text-right text-xs text-gray-400 sm:block">
-              <strong className="block text-gray-200">{user?.name}</strong>
-              {user?.email}
-            </span>
-            <button onClick={logout} className="rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-300 hover:bg-gray-800">
-              Sign out
-            </button>
+    <div className="flex h-full min-h-0 flex-col bg-[#0a0d12]">
+      <header className="flex items-center justify-between gap-3 border-b border-white/[0.07] px-3 py-3 sm:px-5">
+        <div className="flex min-w-0 items-center gap-2">
+          <button type="button" onClick={onOpenLibrary} className="shrink-0 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-gray-300 hover:bg-white/[0.05] lg:hidden" aria-label="Open workspaces">
+            Menu
+          </button>
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-semibold text-gray-100">{chatId ? title || "Workspace" : "New workspace"}</h1>
+            <p className="truncate text-xs text-gray-500">
+              {chatId && documentCount ? `${documentCount} ${documentCount === 1 ? "document" : "documents"}` : "Upload PDFs to begin"}
+            </p>
           </div>
         </div>
+        <button type="button" onClick={onOpenSources} className="shrink-0 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-gray-300 hover:bg-white/[0.05] xl:hidden" aria-label="Open sources">
+          Sources
+        </button>
       </header>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3 sm:p-4" aria-live="polite">
-        {!chatId && (
-          <div className="h-full grid place-items-center text-center">
-            <div className="max-w-sm">
-              <div className="mx-auto mb-5 grid h-14 w-14 place-items-center rounded-2xl border border-gray-700 bg-white/[0.03] font-mono text-lg text-gray-300">
-                [ ]
-              </div>
-              <h3 className="text-xl font-medium tracking-[-0.02em]">Start an evidence trail</h3>
-              <p className="mt-2 text-sm text-gray-400">
-                Add source PDFs or open a workspace. Every answer stays connected to the pages behind it.
-              </p>
+      <div role="log" aria-live="polite" aria-label="Conversation" className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-5">
+        {!chatId && <EmptyWorkspace onFiles={onFiles} busy={upload.busy} />}
+
+        {chatId && loadingMessages && <p className="text-center text-sm text-gray-500">Loading conversation…</p>}
+
+        {chatId && !loadingMessages && messages.length === 0 && (
+          <div className="mx-auto mt-[8vh] max-w-xl text-center">
+            <h2 className="text-xl font-semibold tracking-tight text-gray-100">Ask anything about your documents</h2>
+            <p className="mt-2 text-sm text-gray-500">Answers cite the exact pages they came from.</p>
+            <div className="mt-6 grid gap-2 sm:grid-cols-2">
+              {STARTERS.map((starter) => (
+                <button
+                  key={starter}
+                  type="button"
+                  disabled={composerDisabled}
+                  onClick={() => send(starter)}
+                  className="rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 text-left text-sm text-gray-300 transition hover:border-blue-300/30 hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {starter}
+                </button>
+              ))}
             </div>
           </div>
         )}
 
-        {messages.map((message, index) => (
-          <div
-            key={message.id || `${message.type}-${index}`}
-            className={`flex ${message.type === "human" ? "justify-end" : "justify-start"}`}
-          >
-            <div className="max-w-[92%] space-y-2 sm:max-w-[82%]">
-              <div
-                className={`p-3 rounded-2xl text-sm leading-6 shadow-md whitespace-pre-wrap ${
-                  message.type === "human"
-                    ? "bg-blue-600 text-white rounded-br-none"
-                    : "border border-white/[0.06] bg-[#12161d] text-gray-200 rounded-bl-none"
-                }`}
-              >
-                {message.text || "Retrieving evidence..."}
-              </div>
-              {message.type === "ai" && message.sources?.length > 0 && (
-                <details className="rounded-xl border border-gray-800 bg-black/20 p-3 text-xs text-gray-300">
-                  <summary className="cursor-pointer font-medium text-blue-300">
-                    Evidence trail · {message.sources.length} sources
-                  </summary>
-                  <div className="mt-3 space-y-2">
-                    {message.sources.map((source) => (
-                      <div key={`${message.id || index}-${source.id}`} className="rounded-lg bg-[#181818] p-3">
-                        <div className="mb-1 flex flex-wrap justify-between gap-1 text-blue-300">
-                          <span>Source {source.id} · {source.fileName || "Document"} · Page {source.page}</span>
-                          <span>{Math.round((source.relevance || 0) * 100)}% match</span>
-                        </div>
-                        <p className="line-clamp-3 text-gray-400">{source.snippet}</p>
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              )}
-            </div>
-          </div>
-        ))}
-
-        <div ref={messagesEndRef} />
+        <div className="mx-auto max-w-3xl space-y-5">
+          {messages.map((message, index) => (
+            <MessageBubble key={message.id} message={message} streaming={thinking && index === messages.length - 1 && message.type === "ai"} />
+          ))}
+        </div>
+        <div ref={endRef} />
       </div>
 
-      <footer className="border-t border-gray-800 p-3 sm:p-4">
-        {error && (
-          <div role="alert" className="mb-3 rounded-lg border border-red-500/40 bg-red-950/40 p-3 text-sm text-red-200">
-            {error}
-          </div>
-        )}
-        {responseMeta && (
-          <div className="mb-2 text-right text-xs text-gray-500">
-            {responseMeta.model} / {(responseMeta.latencyMs / 1000).toFixed(1)}s
-          </div>
-        )}
-        <form onSubmit={handleSend} className="flex gap-2 rounded-2xl border border-white/[0.07] bg-[#11151b] p-1.5 focus-within:border-blue-400/50">
-          <input
-            type="text"
-            aria-label="Message"
-            placeholder={chatId ? "Ask a question about this document..." : "Select a document first"}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            disabled={!chatId || isThinking}
-            className="flex-1 min-w-0 rounded-xl bg-transparent p-3 text-white disabled:opacity-50 focus:outline-none"
-          />
-          {isThinking ? (
-            <button type="button" onClick={stopGeneration} className="rounded-lg border border-red-500/50 bg-red-500/10 px-4 py-2 text-sm text-red-200">Stop</button>
-          ) : (
-            <button type="submit" disabled={!chatId || !input.trim()} className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40 sm:px-6">Send</button>
+      <footer className="border-t border-white/[0.07] px-3 py-3 sm:px-5">
+        <div className="mx-auto max-w-3xl space-y-2">
+          {aiOff && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-950/30 px-3 py-2 text-xs text-amber-100">
+              <span>{config.message} You can still upload documents and run retrieval checks.</span>
+              <button type="button" onClick={config.recheck} className="shrink-0 font-medium text-amber-300 underline hover:text-amber-200">
+                Check again
+              </button>
+            </div>
           )}
-        </form>
+          {config.status === "offline" && (
+            <div role="status" className="rounded-lg border border-amber-400/30 bg-amber-950/30 px-3 py-2 text-xs text-amber-100">
+              {config.message}
+            </div>
+          )}
+          {error && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-400/30 bg-red-950/40 px-3 py-2 text-sm text-red-100">
+              <span className="min-w-0 break-words">{error}</span>
+              <span className="flex shrink-0 gap-3 text-xs">
+                {lastQuestion && aiReady && (
+                  <button type="button" onClick={() => send(lastQuestion)} className="font-medium text-red-200 underline hover:text-white">
+                    Retry
+                  </button>
+                )}
+                <button type="button" onClick={() => setError("")} className="text-red-300/70 hover:text-white" aria-label="Dismiss error">
+                  ✕
+                </button>
+              </span>
+            </div>
+          )}
+
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              send(input);
+            }}
+            className="flex items-end gap-2 rounded-2xl border border-white/[0.08] bg-[#11151b] p-1.5 focus-within:border-blue-400/50"
+          >
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              aria-label="Message"
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder={placeholder}
+              disabled={composerDisabled && !thinking}
+              maxLength={4000}
+              className="max-h-40 min-w-0 flex-1 resize-none rounded-xl bg-transparent px-3 py-2.5 text-sm leading-6 text-white outline-none placeholder:text-gray-600 disabled:opacity-50"
+            />
+            {thinking ? (
+              <button type="button" onClick={() => streamRef.current?.abort()} className="rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-2.5 text-sm font-medium text-red-200 hover:bg-red-500/20">
+                Stop
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={composerDisabled || !input.trim()}
+                className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Send
+              </button>
+            )}
+          </form>
+          <p className="text-center text-[11px] text-gray-600">
+            <span className="hidden sm:inline">Enter to send · Shift+Enter for a new line · </span>
+            AI answers can be wrong — check the cited pages.
+          </p>
+        </div>
       </footer>
+    </div>
+  );
+}
+
+function EmptyWorkspace({ onFiles, busy }) {
+  return (
+    <div className="mx-auto mt-[6vh] max-w-xl text-center">
+      <h2 className="text-2xl font-semibold tracking-tight text-gray-100">Start with your documents</h2>
+      <p className="mt-2 text-sm leading-6 text-gray-500">
+        Upload one or more PDFs. InsightRAG indexes them and answers your questions with page-level citations.
+      </p>
+      <label
+        className={`mt-8 flex flex-col items-center rounded-3xl border-2 border-dashed border-blue-400/40 bg-blue-400/[0.03] px-6 py-12 transition ${
+          busy ? "cursor-wait opacity-60" : "cursor-pointer hover:border-blue-300/70 hover:bg-blue-400/[0.06] focus-within:border-blue-300/70"
+        }`}
+      >
+        <input
+          type="file"
+          accept="application/pdf,.pdf"
+          multiple
+          disabled={busy}
+          className="sr-only"
+          onChange={(event) => {
+            onFiles(event.target.files);
+            event.target.value = "";
+          }}
+        />
+        <span className="grid h-12 w-12 place-items-center rounded-2xl border border-white/10 bg-white/[0.04] text-xl text-blue-200" aria-hidden="true">
+          ↑
+        </span>
+        <span className="mt-4 text-sm font-semibold text-gray-100">{busy ? "Indexing…" : "Drop PDFs here, or click to browse"}</span>
+        <span className="mt-1 text-xs text-gray-500">PDF only · text-based documents work best</span>
+      </label>
     </div>
   );
 }

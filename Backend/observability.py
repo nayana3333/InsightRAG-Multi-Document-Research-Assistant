@@ -17,7 +17,7 @@ __all__ = [
     "RAG_ANSWER_LATENCY",
     "RETRIEVAL_TOP_RELEVANCE",
     "RATE_LIMIT_REJECTIONS",
-    "CHATBOT_CACHE_RESULT",
+    "PIPELINE_CACHE_RESULT",
 ]
 
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
@@ -47,9 +47,9 @@ RATE_LIMIT_REJECTIONS = Counter(
     "Requests rejected by the sliding-window rate limiter, by bucket.",
     ["bucket"],
 )
-CHATBOT_CACHE_RESULT = Counter(
-    "insightrag_chatbot_cache_total",
-    "RAGChatbot cache lookups, by result (hit/miss).",
+PIPELINE_CACHE_RESULT = Counter(
+    "insightrag_pipeline_cache_total",
+    "Per-workspace RAG pipeline cache lookups, by result (hit/miss).",
     ["result"],
 )
 
@@ -95,9 +95,7 @@ def configure_logging() -> None:
     handler.addFilter(RequestIdFilter())
     if log_format == "text":
         handler.setFormatter(
-            logging.Formatter(
-                "%(asctime)s %(levelname)s %(name)s request_id=%(request_id)s %(message)s"
-            )
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s request_id=%(request_id)s %(message)s")
         )
     else:
         handler.setFormatter(JsonFormatter())

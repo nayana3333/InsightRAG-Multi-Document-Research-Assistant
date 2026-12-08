@@ -66,11 +66,7 @@ def _content_stream(lines: list[str]) -> bytes:
         parts.append(f"({_escape(line)}) Tj")
     parts.append("ET")
     stream_body = "\n".join(parts).encode("latin-1")
-    return (
-        f"<< /Length {len(stream_body)} >>\nstream\n".encode("latin-1")
-        + stream_body
-        + b"\nendstream"
-    )
+    return f"<< /Length {len(stream_body)} >>\nstream\n".encode("latin-1") + stream_body + b"\nendstream"
 
 
 def build_pdf(pages: list[list[str]]) -> bytes:
@@ -113,10 +109,7 @@ def build_pdf(pages: list[list[str]]) -> bytes:
     for object_id in range(1, object_count):
         buffer.extend(f"{offsets[object_id]:010d} 00000 n \n".encode("latin-1"))
     buffer.extend(
-        (
-            f"trailer\n<< /Size {object_count} /Root 1 0 R >>\n"
-            f"startxref\n{xref_offset}\n%%EOF"
-        ).encode("latin-1")
+        (f"trailer\n<< /Size {object_count} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF").encode("latin-1")
     )
     return bytes(buffer)
 

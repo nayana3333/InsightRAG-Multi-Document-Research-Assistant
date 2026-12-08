@@ -1,44 +1,39 @@
+"""Offline RAG evaluation: retrieval metrics plus optional LLM-as-judge scoring."""
+
+from __future__ import annotations
+
 import json
 import re
 from statistics import mean
 
-from langchain_core.messages import HumanMessage
+from rag.llm import OpenRouterClient
+from rag.pipeline import RAGPipeline, build_messages
 
 
-def evaluate_retrieval(chatbot, cases: list[dict], k: int = 4) -> dict:
-    """Evaluate retrieval without spending LLM tokens."""
+def evaluate_retrieval(pipeline: RAGPipeline, cases: list[dict], k: int = 4) -> dict:
+    """Hit rate@k, MRR and top relevance. Costs no LLM tokens."""
     results = []
     for case in cases:
-        documents = chatbot.retrieve(case["question"], k=k)
-        retrieved_pages = [int(document.metadata.get("page", 0)) + 1 for document in documents]
+        retrieved = pipeline.retrieve(case["question"], k=k)
         relevant_pages = set(case["relevantPages"])
         relevant_files = set(case.get("relevantFiles", []))
         ranks = [
             rank
-            for rank, document in enumerate(documents, start=1)
-            if int(document.metadata.get("page", 0)) + 1 in relevant_pages
-            and (
-                not relevant_files
-                or document.metadata.get("fileName", "") in relevant_files
-            )
+            for rank, item in enumerate(retrieved, start=1)
+            if item.chunk.page in relevant_pages and (not relevant_files or item.chunk.file_name in relevant_files)
         ]
-        reciprocal_rank = 1 / min(ranks) if ranks else 0
-        top_relevance = documents[0].metadata.get("relevance", 0) if documents else 0
         results.append(
             {
                 "question": case["question"],
                 "relevantPages": sorted(relevant_pages),
                 "relevantFiles": sorted(relevant_files),
-                "retrievedPages": retrieved_pages,
-                "retrievedFiles": [
-                    document.metadata.get("fileName", "Document") for document in documents
-                ],
+                "retrievedPages": [item.chunk.page for item in retrieved],
+                "retrievedFiles": [item.chunk.file_name for item in retrieved],
                 "hit": bool(ranks),
-                "reciprocalRank": round(reciprocal_rank, 4),
-                "topRelevance": round(float(top_relevance), 4),
+                "reciprocalRank": round(1 / min(ranks), 4) if ranks else 0,
+                "topRelevance": round(retrieved[0].relevance, 4) if retrieved else 0,
             }
         )
-
     return {
         "caseCount": len(results),
         "k": k,
@@ -61,56 +56,39 @@ _JUDGE_SYSTEM_PROMPT = (
 )
 
 
-def _judge_messages(question: str, context_text: str, answer: str, expected_answer: str | None) -> list[dict]:
-    reference_clause = (
-        f"\n\nA reference answer for comparison (do not require an exact match): {expected_answer}"
-        if expected_answer
-        else ""
-    )
+def _judge_messages(question: str, evidence: str, answer: str, expected: str | None) -> list[dict]:
+    reference = f"\n\nA reference answer for comparison (do not require an exact match): {expected}" if expected else ""
     return [
         {"role": "system", "content": _JUDGE_SYSTEM_PROMPT},
         {
             "role": "user",
-            "content": (
-                f"Question: {question}\n\nEvidence:\n{context_text}\n\n"
-                f"Answer to evaluate: {answer}{reference_clause}"
-            ),
+            "content": f"Question: {question}\n\nEvidence:\n{evidence}\n\nAnswer to evaluate: {answer}{reference}",
         },
     ]
 
 
 def _parse_judge_response(raw_text: str) -> dict:
-    """Parses the judge's JSON reply, tolerating extra prose around the JSON object.
+    """Parses the judge's JSON, tolerating prose around it.
 
-    A single malformed judge reply must not abort a whole evaluation run, so
-    failures degrade to a zero-scored, flagged result instead of raising.
+    One malformed judge reply must not abort a whole run, so failures degrade to
+    a zero-scored, flagged result instead of raising.
     """
     candidates = [raw_text]
-    match = re.search(r"\{.*\}", raw_text, re.DOTALL)
-    if match:
+    if match := re.search(r"\{.*\}", raw_text, re.DOTALL):
         candidates.append(match.group(0))
-
     for candidate in candidates:
         try:
             parsed = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(parsed, dict):
-            continue
-        if "faithfulness" not in parsed or "answerRelevancy" not in parsed:
-            continue
-        try:
             faithfulness = max(0.0, min(1.0, float(parsed["faithfulness"])))
-            answer_relevancy = max(0.0, min(1.0, float(parsed["answerRelevancy"])))
-        except (TypeError, ValueError):
+            relevancy = max(0.0, min(1.0, float(parsed["answerRelevancy"])))
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             continue
         return {
             "faithfulness": faithfulness,
-            "answerRelevancy": answer_relevancy,
+            "answerRelevancy": relevancy,
             "reasoning": str(parsed.get("reasoning", ""))[:500],
             "parseError": False,
         }
-
     return {
         "faithfulness": 0.0,
         "answerRelevancy": 0.0,
@@ -120,20 +98,13 @@ def _parse_judge_response(raw_text: str) -> dict:
     }
 
 
-def judge_answer(
-    chatbot,
-    question: str,
-    answer: str,
-    context: list,
-    expected_answer: str | None = None,
-) -> dict:
-    """Scores a generated answer for faithfulness and relevancy via LLM-as-judge."""
-    context_text = "\n\n".join(
-        f"[Source {index}] {document.page_content}" for index, document in enumerate(context, start=1)
-    ) or "No evidence was retrieved."
-    messages = _judge_messages(question, context_text, answer, expected_answer)
+def judge_answer(llm: OpenRouterClient, question: str, answer: str, context: list, expected: str | None = None) -> dict:
+    evidence = (
+        "\n\n".join(f"[Source {index}] {item.chunk.text}" for index, item in enumerate(context, start=1))
+        or "No evidence was retrieved."
+    )
     try:
-        raw_text = chatbot._complete(messages)
+        raw = llm.complete(_judge_messages(question, evidence, answer, expected), max_tokens=300)
     except Exception as error:
         return {
             "faithfulness": 0.0,
@@ -141,23 +112,21 @@ def judge_answer(
             "reasoning": f"Judge call failed: {error}",
             "parseError": True,
         }
-    return _parse_judge_response(raw_text)
+    return _parse_judge_response(raw)
 
 
-def evaluate_generation(chatbot, cases: list[dict], k: int = 4) -> dict:
-    """LLM-as-judge generation-quality evaluation (faithfulness + answer relevancy).
+def evaluate_generation(pipeline: RAGPipeline, llm: OpenRouterClient, cases: list[dict], k: int = 4) -> dict:
+    """LLM-judged faithfulness and answer relevancy. Spends two completions per case.
 
-    Spends LLM tokens: one completion to generate an answer and one to judge it,
-    per case. Each case is answered independently (no shared conversation state)
-    so results aren't contaminated by earlier cases in the same run.
+    Each case is answered independently, with no conversation history, so one
+    case cannot contaminate another.
     """
     results = []
     for case in cases:
         question = case["question"]
-        context = chatbot.retrieve(question, k=k)
-        request_messages = chatbot._request_messages(context, [HumanMessage(content=question)])
+        context = pipeline.retrieve(question, k=k)
         try:
-            answer = chatbot._complete(request_messages)
+            answer = llm.complete(build_messages(context, [], question))
         except Exception as error:
             results.append(
                 {
@@ -170,8 +139,7 @@ def evaluate_generation(chatbot, cases: list[dict], k: int = 4) -> dict:
                 }
             )
             continue
-
-        judged = judge_answer(chatbot, question, answer, context, case.get("expectedAnswer"))
+        judged = judge_answer(llm, question, answer, context, case.get("expectedAnswer"))
         results.append(
             {
                 "question": question,
@@ -182,7 +150,6 @@ def evaluate_generation(chatbot, cases: list[dict], k: int = 4) -> dict:
                 "parseError": judged["parseError"],
             }
         )
-
     return {
         "caseCount": len(results),
         "averageFaithfulness": round(mean(item["faithfulness"] for item in results), 4),

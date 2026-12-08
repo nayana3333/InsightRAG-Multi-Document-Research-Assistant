@@ -1,34 +1,31 @@
 # Contributing
 
-Contributions should be small, testable, and tied to a clear retrieval, security, product, or operational outcome.
+Keep changes small, tested, and tied to a clear retrieval, security, product or operational outcome.
 
-## Development workflow
+## Workflow
 
-1. Create a focused branch from `main`.
-2. Copy `Backend/.env.example` to `Backend/.env` and keep all credentials local.
-3. Make the smallest change that solves the problem.
-4. Add or update regression coverage.
-5. Run the checks below before opening a pull request.
+1. Branch from `main`.
+2. `cp Backend/.env.example Backend/.env` and keep credentials local.
+3. Make the smallest change that solves the problem and add or update tests.
+4. Run the checks below before opening a pull request.
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest Backend\tests -q
+```bash
+cd Backend
+pip install -r requirements-dev.txt
+ruff check . && ruff format --check .
+pytest -q
 
-cd Frontend
+cd ../Frontend
+npm ci
 npm run lint
 npm run build
 npm run test:e2e
-
-cd ..
-docker compose config --quiet
 ```
+
+Tests use the offline hash embeddings and a fake OpenRouter server, so they need no network or API key.
 
 ## Pull requests
 
-A useful pull request explains:
+Explain the problem, the chosen design and its trade-offs, how you verified it, and any configuration, privacy or deployment impact.
 
-- the problem and why it matters;
-- the chosen design and important trade-offs;
-- how the behavior was verified;
-- any configuration, migration, privacy, or deployment impact.
-
-Do not include uploaded PDFs, databases, generated reports, build output, environment files, or screenshots containing private user data.
+Do not commit uploaded PDFs, databases, generated reports, build output, environment files, or screenshots that show private data.
