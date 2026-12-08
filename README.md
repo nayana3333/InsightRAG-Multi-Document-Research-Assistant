@@ -10,10 +10,19 @@
 ![React 19](https://img.shields.io/badge/React-19-20232A?logo=react&logoColor=61DAFB)
 ![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
 ![Render](https://img.shields.io/badge/Deploy-Render-46E3B7?logo=render&logoColor=white)
+![115 tests](https://img.shields.io/badge/tests-115-2E7D32)
+
+[Features](#features) · [Architecture](#architecture) · [Quality evaluation](#quality-evaluation) · [Run it](#run-it-locally) · [Deploy](#deploy-to-render) · [API](#api) · [What is built](#what-is-built-and-where-it-stops)
 
 </div>
 
 InsightRAG is a multi-user Retrieval-Augmented Generation app. Upload several PDFs into a workspace, ask questions in plain language, and get streamed answers whose `[Source N]` citations open the exact passage, file and page they came from. A built-in quality lab measures how well retrieval actually performs.
+
+## The problem
+
+Research PDFs, policies and reports pile up, and the answer to one question is spread over several files. A plain chatbot answers fluently, but you cannot tell which page it came from or whether it made the detail up.
+
+InsightRAG only answers from the passages it retrieved, names them as `[Source N]`, and links each citation to the file, page and text. It says so when the documents do not contain the answer. **Who it is for:** students, analysts and teams who need answers they can check against the source.
 
 <p align="center">
   <img src="docs/images/workspace.png" width="100%" alt="Workspace with a streamed, cited answer and the sources panel" />
@@ -95,6 +104,13 @@ python scripts/run_eval.py --with-generation  # adds the LLM judge
 ```
 
 The gold set in `Backend/eval_data/` also runs as a test, so a retrieval-quality regression fails CI.
+
+| Gold set (`Backend/eval_data/`) | Result |
+|---|---|
+| 7 questions over the shipped sample corpus, top-4 | **hit rate 100%**, **MRR 1.00** with the offline embedding fallback that CI uses |
+| CI gate | the test fails below 85% hit rate or 0.8 MRR |
+
+This is a small, regression-sized set that checks the pipeline end to end; for your own documents, build your own questions in the quality lab.
 
 ## Run it locally
 
@@ -197,7 +213,7 @@ cd Backend  && pytest -q && ruff check . && ruff format --check .
 cd Frontend && npm run lint && npm run build && npm run test:e2e
 ```
 
-- **100+ backend tests** cover auth, tenant isolation, chunking, hybrid retrieval, rank fusion, the Qdrant store (against a mocked HTTP transport), the LLM client's failure modes, the pipeline, evaluation, the database, the API end to end, and SPA serving.
+- **115 backend tests** cover auth, tenant isolation, chunking, hybrid retrieval, rank fusion, the Qdrant store (against a mocked HTTP transport), the LLM client's failure modes, the pipeline, evaluation, the database, the API end to end, and SPA serving.
 - A **fake OpenRouter server** (`python -m tests.fake_openrouter`) lets the whole app run and be demoed offline.
 - **Playwright** tests drive the real UI (sign-up, multi-file upload, streaming, citation chips, evaluation lab, mobile layout) against a mocked API.
 - CI runs lint, tests, the production build and a container smoke test on every push.
@@ -234,6 +250,36 @@ docker-compose.yml    app + Qdrant
 - **SQLite + local vectors by default.** Zero infrastructure for a single instance; the vector store is an interface, and Qdrant is a config change away.
 - **One deployable.** Serving the SPA from the API removes CORS and a second service, at the cost of coupling their release cycle — a fair trade at this size.
 - **Answers are rendered, not injected.** Model output is turned into React nodes (never raw HTML), so a malicious document cannot inject markup.
+
+## What is built, and where it stops
+
+**Built** = implemented and covered by tests or CI. **Partial** = works with a stated gap.
+
+| Claim | Status | Evidence | Limit |
+|---|---|---|---|
+| Hybrid retrieval (dense + BM25, weighted RRF, optional rerank) | built | `Backend/rag/hybrid.py`; tests for fusion and retrieval; gold-set regression test | The gold set is small (7 questions); the cross-encoder is off on the 512 MB free plan |
+| Answers cite their sources and refuse when the documents do not say | built | `Backend/rag/pipeline.py`; Playwright citation-chip test | Quality depends on the chat model you configure; `openrouter/free` is rate-limited |
+| Each user sees only their own workspaces | built | `Backend/tests/test_api.py` tenant-isolation tests | |
+| Incremental indexing; duplicates rejected by content hash | built | `Backend/services/workspaces.py`; tests | |
+| Streaming answers with Stop | built | `Backend/rag/llm.py`; end-to-end test | |
+| Security basics: hashed passwords, JWT, rate limits, CSP and other headers | built | `Backend/auth.py`, `security.py`; tests | Single-instance rate limiter (in memory) |
+| Runs as one container; CI builds the image and smoke-tests it | built | `Dockerfile`, `.github/workflows/ci.yml` | |
+| Persistent data on Render | partial | `render.yaml` | The free plan wipes data on spin-down; a paid plan plus the disk block fixes it |
+| Scanned (image-only) PDFs | not built | | Needs OCR |
+
+## Built with
+
+| What | Used for |
+|---|---|
+| FastAPI, Pydantic v2, Uvicorn | API, validation, SSE streaming |
+| SQLite (WAL) | Users, workspaces, messages |
+| FastEmbed (`BAAI/bge-small-en-v1.5`), an in-house BM25 inverted index, NumPy | Dense and keyword retrieval |
+| Qdrant (optional) | Alternative vector store |
+| LangGraph | Question rewrite, retrieval and prompt-building graph |
+| OpenRouter | Chat model for answers (no fine-tuning, no GPU) |
+| React 19, Vite 7, Tailwind CSS | Single-page app |
+| Playwright, pytest, Ruff, ESLint | End-to-end, unit and lint checks |
+| Docker, GitHub Actions, Render | Image, CI and hosting |
 
 ## Limitations and roadmap
 
